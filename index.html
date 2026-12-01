@@ -36,7 +36,15 @@ nav button.on{color:var(--g);font-weight:600}
 .btn.sm{padding:6px 10px;font-size:13px}
 .btn:disabled{opacity:.4}
 .btns{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
-.times{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px}
+.srow{display:grid;grid-template-columns:20px minmax(0,1fr) minmax(0,1fr) 34px;gap:6px;align-items:center;margin-top:6px}
+.srow input{margin:0}
+.srow .sn{font-size:12px;color:var(--mu);text-align:center;font-weight:700}
+.srow.shead{margin-top:10px;font-size:12px;color:var(--mu);font-weight:600}
+.srow.add input:first-of-type{border-style:dashed}
+.xbtn{border:1px solid #efc9c4;background:#fff;color:var(--red);border-radius:9px;height:40px;font-size:14px;cursor:pointer}
+input[type=date],input[type=time],input[type=month]{-webkit-appearance:none;appearance:none;display:block;min-width:0;max-width:100%}
+input::-webkit-date-and-time-value{text-align:left}
+.grid2>*{min-width:0}
 label.f{display:block;font-size:12px;color:var(--mu);font-weight:600}
 input,select{width:100%;font:inherit;padding:9px 10px;border:1px solid var(--bd);border-radius:9px;background:#fff;color:var(--tx);margin-top:3px;min-height:40px}
 input:disabled{background:#f2f4f3;color:#8a9692}
@@ -91,7 +99,9 @@ table.t td.n,table.t th.n{text-align:right}
   #print td.x{color:#aaa}
   #print tr.we td{background:#f6f6f6;-webkit-print-color-adjust:exact;print-color-adjust:exact}
   #print .foot{margin-top:6px;font-size:9px;color:#555}
-  #print .blk{page-break-inside:avoid;margin-bottom:12px}
+  #print .blk{margin-bottom:12px}
+  #print thead{display:table-header-group}
+  #print tr{page-break-inside:avoid}
 }
 </style>
 </head>
@@ -156,31 +166,40 @@ const money=n=>n?'₹'+Math.round(n).toLocaleString('en-IN'):'';
 const forLabel=st=>st.forWho==='Other'?(st.forOther||'Other'):(st.forWho||'');
 const employed=(st,ds)=>(!st.start||ds>=st.start)&&(!st.end||ds<=st.end);
 const rec=(ds,id)=>(S.att[ds]||{})[id];
-function status(st,ds){if(!employed(st,ds)||ds>today())return '-';const r=rec(ds,st.id);return r&&r.in?'P':'A';}
+/* A day record holds a list of in/out entries: {sessions:[{in,out}],ts}. Older {in,out} records read as one entry. */
+function sessOf(r){if(!r)return[];if(Array.isArray(r.sessions))return r.sessions.filter(s=>s&&s.in);return r.in?[{in:r.in,out:r.out||''}]:[];}
+const sessions=(ds,id)=>sessOf(rec(ds,id));
+const dayMins=(ds,id)=>sessions(ds,id).reduce((m,s)=>m+mins(s.in,s.out),0);
+const isOpen=(ds,id)=>sessions(ds,id).some(s=>!s.out);
+const lastOpen=ss=>{for(let i=ss.length-1;i>=0;i--)if(!ss[i].out)return i;return -1;};
+const sessText=(ds,id,sep)=>sessions(ds,id).map(s=>fmt12(s.in)+' – '+(s.out?fmt12(s.out):'…')).join(sep||', ');
+function status(st,ds){if(!employed(st,ds)||ds>today())return '-';return sessions(ds,st.id).length?'P':'A';}
+const dpwOf=st=>Math.min(7,Math.max(1,Number(st.dpw)||7));
+const r1=n=>Math.round(n*10)/10;
 const sorted=()=>[...S.staff].sort((a,b)=>a.sr-b.sr);
 function uid(){return 's'+Date.now().toString(36)+Math.random().toString(36).slice(2,6);}
 let tt;function toast(m){const t=$('#toast');t.textContent=m;t.classList.add('on');clearTimeout(tt);tt=setTimeout(()=>t.classList.remove('on'),2300);}
 
 /* ---------- attendance writes ---------- */
-function setTime(ds,id,field,val){
+function setSessions(ds,id,list){
   if(!canEdit(ds)){toast('Locked — only the last '+EDIT_DAYS+' days can be edited');return false;}
-  const day=S.att[ds]||{};const r=Object.assign({},day[id]||{});
-  if(field==='out'&&val&&!r.in){toast('Enter the In time first');return false;}
-  r[field]=val||'';
-  if(field==='in'&&!val){r.out='';}
-  r.ts=Date.now();day[id]=r;S.att[ds]=day;
+  list=list.filter(s=>s&&s.in).map(s=>({in:s.in,out:s.out||''})).sort((a,b)=>a.in<b.in?-1:a.in>b.in?1:0);
+  const day=S.att[ds]||{};day[id]={sessions:list,ts:Date.now()};S.att[ds]=day;
   save();return true;
 }
 
-/* ---------- monthly totals ---------- */
+/* ---------- monthly totals ----------
+   Expected days = days employed (up to today) × days/week ÷ 7.
+   Payable = salary × min(present, expected) ÷ (days in month × days/week ÷ 7). */
 function monthStats(st,ym){
   let P=0,A=0,M=0,W=0;const lim=today();
   for(const ds of monthDays(ym)){
     if(!employed(st,ds)||ds>lim)continue;W++;
-    const r=rec(ds,st.id);if(r&&r.in){P++;M+=mins(r.in,r.out);}else A++;
+    if(sessions(ds,st.id).length){P++;M+=dayMins(ds,st.id);}else A++;
   }
-  const dim=monthDays(ym).length;const pay=st.salary?st.salary/dim*P:0;
-  return {P,A,M,W,pay};
+  const dim=monthDays(ym).length,dpw=dpwOf(st),exp=W*dpw/7,full=dim*dpw/7,paid=Math.min(P,exp);
+  const pay=st.salary?st.salary*paid/full:0;
+  return {P,A,M,W,dpw,exp,paid,pay};
 }
 
 /* ---------- views ---------- */
@@ -193,8 +212,8 @@ function vToday(){
   if(curDate>today())curDate=today();
   const ds=curDate,isT=ds===today(),ed=canEdit(ds);
   const list=sorted().filter(st=>employed(st,ds));
-  const inNow=list.filter(st=>{const r=rec(ds,st.id);return r&&r.in&&!r.out;});
-  const pres=list.filter(st=>{const r=rec(ds,st.id);return r&&r.in;}).length;
+  const inNow=list.filter(st=>isOpen(ds,st.id));
+  const pres=list.filter(st=>sessions(ds,st.id).length).length;
   let h=`<div class="card"><div class="dnav">
     <button class="btn" id="dPrev" ${ds<=minEdit()?'disabled':''}>‹</button>
     <input type="date" id="dPick" value="${ds}" min="${minEdit()}" max="${today()}">
@@ -209,9 +228,9 @@ function vToday(){
   <div class="stat"><b>${list.length}</b><span>Personnel</span></div></div>`;
   if(isT){
     h+=`<div class="sec">Currently checked in (${inNow.length})</div>`;
-    h+=inNow.length?inNow.map(st=>{const r=rec(ds,st.id);return `<div class="card now"><div class="row"><div><b>${esc(st.name)}</b>
+    h+=inNow.length?inNow.map(st=>{const ss=sessions(ds,st.id),o=ss[lastOpen(ss)];return `<div class="card now"><div class="row"><div><b>${esc(st.name)}</b>
       <div class="sub">${esc(st.work||'')}${st.work?' · ':''}${esc(forLabel(st))}</div>
-      <div class="sub">In since ${fmt12(r.in)} · ${fmtDur(mins(r.in,nowHM()))}</div></div>
+      <div class="sub">In since ${fmt12(o.in)} · ${fmtDur(mins(o.in,nowHM()))}${ss.length>1?' · entry '+(lastOpen(ss)+1)+' of '+ss.length:''}</div></div>
       <button class="btn out sm" data-act="outnow" data-id="${st.id}">Check out</button></div></div>`;}).join('')
       :`<div class="card empty" style="padding:14px">Nobody is checked in right now.</div>`;
   }
@@ -219,52 +238,66 @@ function vToday(){
   if(!S.staff.length)h+=`<div class="card empty">No personnel yet.<br><br><button class="btn pri" onclick="go('staff');setTimeout(()=>editStaff(),50)">Add personnel</button></div>`;
   else if(!list.length)h+=`<div class="card empty">No personnel employed on this date.</div>`;
   for(const st of list){
-    const r=rec(ds,st.id)||{};const s=r.in?(r.out?'P':'IN'):'A';
+    const ss=sessions(ds,st.id),open=isOpen(ds,st.id),s=open?'IN':ss.length?'P':'A';
     const lbl={P:'Present',IN:'Checked in',A:isT?'Not in yet':'Absent'}[s];
+    let rows=ss.map((x,i)=>`<div class="srow"><span class="sn">${i+1}</span>
+      <input type="time" data-id="${st.id}" data-i="${i}" data-f="in" value="${x.in}" ${ed?'':'disabled'} aria-label="Entry ${i+1} in time">
+      <input type="time" data-id="${st.id}" data-i="${i}" data-f="out" value="${x.out}" ${ed?'':'disabled'} aria-label="Entry ${i+1} out time">
+      ${ed?`<button class="xbtn" data-act="del" data-id="${st.id}" data-i="${i}" aria-label="Delete entry ${i+1}">✕</button>`:'<span></span>'}</div>`).join('');
+    if(ed)rows+=`<div class="srow add"><span class="sn">+</span>
+      <input type="time" data-id="${st.id}" data-i="new" data-f="in" aria-label="New entry in time"><input type="time" disabled aria-label="New entry out time"><span></span></div>`;
+    const done=ss.filter(x=>x.out).reduce((m,x)=>m+mins(x.in,x.out),0);
     h+=`<div class="card"><div class="row"><div><b>${st.sr}. ${esc(st.name)}</b>
       <div class="sub">${esc(st.work||'')}${st.work?' · ':''}For: ${esc(forLabel(st))}</div></div>
-      <span class="pill ${s==='IN'?'IN':s==='P'?'P':'A'}">${lbl}</span></div>
-      <div class="times"><label class="f">In time<input type="time" data-f="in" data-id="${st.id}" value="${r.in||''}" ${ed?'':'disabled'}></label>
-      <label class="f">Out time<input type="time" data-f="out" data-id="${st.id}" value="${r.out||''}" ${ed&&r.in?'':'disabled'}></label></div>
-      ${r.in&&r.out?`<div class="sub" style="margin-top:6px">Worked ${fmtDur(mins(r.in,r.out))}</div>`:''}
+      <span class="pill ${s}">${lbl}</span></div>
+      ${ss.length||ed?`<div class="srow shead"><span></span><span>In time</span><span>Out time</span><span></span></div>${rows}`:''}
+      ${done?`<div class="sub" style="margin-top:6px">Worked ${fmtDur(done)}${ss.length>1?' in '+ss.length+' entries':''}</div>`:''}
       <div class="btns">
-      ${isT&&!r.in?`<button class="btn pri" data-act="innow" data-id="${st.id}">Check in now</button>`:''}
-      ${isT&&r.in&&!r.out?`<button class="btn out" data-act="outnow" data-id="${st.id}">Check out now</button>`:''}
-      ${r.in&&ed?`<button class="btn sm dan" data-act="clear" data-id="${st.id}">Clear</button>`:''}
+      ${isT&&!open?`<button class="btn pri" data-act="innow" data-id="${st.id}">${ss.length?'Check in again':'Check in now'}</button>`:''}
+      ${isT&&open?`<button class="btn out" data-act="outnow" data-id="${st.id}">Check out now</button>`:''}
       </div></div>`;
   }
+  if(ed&&list.length)h+=`<div class="hint" style="margin:0 4px">Each check-in/out is a separate entry. Type a time in the <b>+</b> row to add an entry for any of the last ${EDIT_DAYS} days; ✕ deletes an entry.</div>`;
   if(!ed)h+=`<div class="lock">This date is older than ${EDIT_DAYS} days and is locked.</div>`;
   $('#app').innerHTML=h;
   $('#dPick').onchange=e=>{const v=e.target.value;if(!v)return;if(v>today()){toast('Future dates are not allowed');}else if(v<minEdit()){toast('Only the last '+EDIT_DAYS+' days can be entered — see Month view for older records');}else curDate=v;render();};
   $('#dPrev').onclick=()=>{curDate=addDays(curDate,-1);render();};
   $('#dNext').onclick=()=>{curDate=addDays(curDate,1);render();};
   const dt=$('#dToday');if(dt)dt.onclick=()=>{curDate=today();render();};
-  document.querySelectorAll('input[data-f]').forEach(i=>i.onchange=()=>{setTime(ds,i.dataset.id,i.dataset.f,i.value);render();});
+  const copy=id=>sessions(ds,id).map(x=>({in:x.in,out:x.out}));
+  document.querySelectorAll('input[data-f]').forEach(inp=>inp.onchange=()=>{
+    const id=inp.dataset.id,f=inp.dataset.f,v=inp.value,list=copy(id);
+    if(inp.dataset.i==='new'){if(!v)return;list.push({in:v,out:''});}
+    else{const i=+inp.dataset.i;
+      if(f==='in'&&!v){if(!confirm('Delete this entry?')){render();return;}list.splice(i,1);}
+      else list[i][f]=v;}
+    setSessions(ds,id,list);render();
+  });
   document.querySelectorAll('[data-act]').forEach(b=>b.onclick=()=>{
-    const id=b.dataset.id,a=b.dataset.act,st=S.staff.find(x=>x.id===id);
-    if(a==='innow'){if(setTime(ds,id,'in',nowHM()))toast(st.name+' checked in at '+fmt12(nowHM()));}
-    if(a==='outnow'){if(setTime(ds,id,'out',nowHM()))toast(st.name+' checked out at '+fmt12(nowHM()));}
-    if(a==='clear'){if(confirm('Clear in/out times for '+st.name+' on '+fmtDate(ds)+'?'))setTime(ds,id,'in','');}
+    const id=b.dataset.id,a=b.dataset.act,st=S.staff.find(x=>x.id===id),list=copy(id),t=nowHM();
+    if(a==='innow'){list.push({in:t,out:''});if(setSessions(ds,id,list))toast(st.name+' checked in at '+fmt12(t));}
+    if(a==='outnow'&&lastOpen(list)>-1){list[lastOpen(list)].out=t;if(setSessions(ds,id,list))toast(st.name+' checked out at '+fmt12(t));}
+    if(a==='del'){const i=+b.dataset.i,x=list[i];if(confirm(`Delete entry ${i+1} (${fmt12(x.in)} – ${x.out?fmt12(x.out):'…'}) for ${st.name}?`)){list.splice(i,1);setSessions(ds,id,list);}}
     render();
   });
 }
 
 function vMonth(){
   const ym=curMonth,list=sorted().filter(st=>monthDays(ym).some(d=>employed(st,d)));
-  let tP=0,tA=0,tM=0,tPay=0;
-  let rows=list.map(st=>{const m=monthStats(st,ym);tP+=m.P;tA+=m.A;tM+=m.M;tPay+=m.pay;
+  let tP=0,tE=0,tM=0,tPay=0;
+  let rows=list.map(st=>{const m=monthStats(st,ym);tP+=m.P;tE+=m.exp;tM+=m.M;tPay+=m.pay;
     let det='';
-    if(openRow===st.id){det=`<tr><td colspan="6"><div class="days">`+monthDays(ym).filter(d=>d<=today()&&employed(st,d)).map(d=>{const r=rec(d,st.id);
-      return `<div><span>${pd(d).getDate()} ${DOW[pd(d).getDay()]}</span><span>${r&&r.in?fmt12(r.in)+' – '+(r.out?fmt12(r.out):'…'):'<b style="color:var(--red)">A</b>'}</span></div>`;}).join('')+`</div></td></tr>`;}
-    return `<tr data-row="${st.id}" style="cursor:pointer"><td><b>${esc(st.name)}</b><div class="sub">${esc(forLabel(st))}</div></td>
-      <td class="n" style="color:var(--g);font-weight:700">${m.P}</td><td class="n" style="color:var(--red);font-weight:700">${m.A}</td>
-      <td class="n">${fmtHrs(m.M)||'0'}</td><td class="n">${money(st.salary)}</td><td class="n">${money(m.pay)}</td></tr>`+det;}).join('');
+    if(openRow===st.id){det=`<tr><td colspan="6"><div class="sub">${m.dpw} days/week · expected ${r1(m.exp)} days so far · short ${r1(Math.max(0,m.exp-m.P))}</div><div class="days">`+monthDays(ym).filter(d=>d<=today()&&employed(st,d)).map(d=>{const ss=sessions(d,st.id);
+      return `<div><span>${pd(d).getDate()} ${DOW[pd(d).getDay()]}</span><span style="text-align:right">${ss.length?sessText(d,st.id,'<br>'):'<b style="color:var(--red)">A</b>'}</span></div>`;}).join('')+`</div></td></tr>`;}
+    return `<tr data-row="${st.id}" style="cursor:pointer"><td><b>${esc(st.name)}</b><div class="sub">${esc(forLabel(st))} · ${m.dpw}d/wk</div></td>
+      <td class="n" style="color:var(--g);font-weight:700">${m.P}</td><td class="n">${r1(m.exp)}</td>
+      <td class="n">${fmtHrs(m.M)||'0'}</td><td class="n">${money(st.salary)}</td><td class="n"><b>${money(m.pay)}</b></td></tr>`+det;}).join('');
   $('#app').innerHTML=`<div class="card"><label class="f">Month<input type="month" id="mPick" value="${ym}" max="${thisMonth()}"></label></div>
-  <div class="stats"><div class="stat"><b>${tP}</b><span>Present days</span></div><div class="stat"><b>${tA}</b><span>Absent days</span></div><div class="stat"><b>${fmtHrs(tM)||0}</b><span>Hours</span></div></div>
+  <div class="stats"><div class="stat"><b>${tP}</b><span>Present days</span></div><div class="stat"><b>${r1(tE)}</b><span>Expected days</span></div><div class="stat"><b>${fmtHrs(tM)||0}</b><span>Hours</span></div></div>
   <div class="sec">Total attendance — ${monthName(ym)}</div>
-  <div class="card tw">${list.length?`<table class="t"><thead><tr><th>Name</th><th class="n">P</th><th class="n">A</th><th class="n">Hrs</th><th class="n">Salary</th><th class="n">Pro-rata</th></tr></thead>
-  <tbody>${rows}</tbody><tfoot><tr><th>Total</th><th class="n">${tP}</th><th class="n">${tA}</th><th class="n">${fmtHrs(tM)||0}</th><th></th><th class="n">${money(tPay)}</th></tr></tfoot></table>`:'<div class="empty">No personnel for this month.</div>'}</div>
-  <div class="hint">Tap a name to see day-wise times. Days counted up to today, within each person's start/end dates. Pro-rata = monthly salary ÷ days in month × present days (estimate).</div>`;
+  <div class="card tw">${list.length?`<table class="t"><thead><tr><th>Name</th><th class="n">P</th><th class="n">Exp</th><th class="n">Hrs</th><th class="n">Salary</th><th class="n">Payable</th></tr></thead>
+  <tbody>${rows}</tbody><tfoot><tr><th>Total</th><th class="n">${tP}</th><th class="n">${r1(tE)}</th><th class="n">${fmtHrs(tM)||0}</th><th></th><th class="n">${money(tPay)}</th></tr></tfoot></table>`:'<div class="empty">No personnel for this month.</div>'}</div>
+  <div class="hint">Tap a name for day-wise times. <b>Exp</b> = expected working days so far (days employed × days/week ÷ 7). <b>Payable</b> = monthly salary × present days (up to expected) ÷ planned days in the full month. For the current month it shows the amount earned so far.</div>`;
   $('#mPick').onchange=e=>{if(e.target.value){curMonth=e.target.value;openRow=null;render();}};
   document.querySelectorAll('[data-row]').forEach(r=>r.onclick=()=>{openRow=openRow===r.dataset.row?null:r.dataset.row;render();});
 }
@@ -275,7 +308,8 @@ function vStaff(){
   $('#app').innerHTML=`<div class="row" style="margin:4px 2px 10px"><span class="sec" style="margin:0">Personnel (${list.length})</span><button class="btn pri" id="addSt">+ Add</button></div>`+
   (list.length?list.map(st=>{const act=employed(st,t);return `<div class="card"><div class="row"><div><b>${st.sr}. ${esc(st.name)}</b>
     <div class="sub">${esc(st.work||'—')} · For: ${esc(forLabel(st))}</div>
-    <div class="sub">From ${st.start?fmtDate(st.start):'—'}${st.end?' to '+fmtDate(st.end):''}${st.salary?' · '+money(st.salary)+'/month':''}</div></div>
+    <div class="sub">From ${st.start?fmtDate(st.start):'—'}${st.end?' to '+fmtDate(st.end):''}</div>
+    <div class="sub">${st.dpw?dpwOf(st)+' days/week':'Days/week not set (counted as 7)'}${st.salary?' · '+money(st.salary)+'/month':''}</div></div>
     <span class="pill ${act?'P':'L'}">${act?'Active':(st.start>t?'Not started':'Ended')}</span></div>
     <div class="btns"><button class="btn sm" data-ed="${st.id}">Edit</button><button class="btn sm dan" data-del="${st.id}">Delete</button></div></div>`;}).join('')
   :`<div class="card empty">Add the people whose attendance you want to mark.</div>`);
@@ -284,7 +318,8 @@ function vStaff(){
   document.querySelectorAll('[data-del]').forEach(b=>b.onclick=()=>delStaff(b.dataset.del));
 }
 function editStaff(id){
-  const st=id?S.staff.find(x=>x.id===id):{name:'',work:'',forWho:'Home',forOther:'',start:today(),end:'',salary:''};
+  const st=id?S.staff.find(x=>x.id===id):{name:'',work:'',forWho:'Home',forOther:'',start:today(),end:'',salary:'',dpw:6};
+  const dpw=st.dpw?dpwOf(st):(id?7:6);
   openModal(`<h2>${id?'Edit':'Add'} personnel</h2>
   <div class="fg"><label class="f">Sr No.<input value="${id?st.sr:S.nextSr}" disabled></label></div>
   <div class="fg"><label class="f">Name of staff *<input id="fName" value="${esc(st.name)}" autocomplete="off"></label></div>
@@ -293,12 +328,14 @@ function editStaff(id){
   <div class="fg" id="fOtherW" style="display:${st.forWho==='Other'?'block':'none'}"><label class="f">For who (free text)<input id="fOther" value="${esc(st.forOther)}"></label></div>
   <div class="grid2 fg"><label class="f">Start date *<input type="date" id="fStart" value="${st.start||''}"></label>
   <label class="f">End date<input type="date" id="fEnd" value="${st.end||''}"></label></div>
-  <div class="fg"><label class="f">Salary / month (₹)<input type="number" inputmode="numeric" id="fSal" value="${st.salary||''}" min="0"></label></div>
+  <div class="fg"><label class="f">Number of Days/Week *<select id="fDpw">${[1,2,3,4,5,6,7].map(n=>`<option value="${n}" ${n===dpw?'selected':''}>${n} day${n>1?'s':''} a week</option>`).join('')}</select></label></div>
+  <div class="fg"><label class="f">Salary / month (₹)<input type="number" inputmode="numeric" id="fSal" value="${st.salary||''}" min="0"></label>
+  <div class="hint">Payable salary is worked out from days present compared with the planned days/week.</div></div>
   <div class="btns" style="justify-content:flex-end"><button class="btn" id="fCancel">Cancel</button><button class="btn pri" id="fSave">Save</button></div>`);
   $('#fFor').onchange=e=>$('#fOtherW').style.display=e.target.value==='Other'?'block':'none';
   $('#fCancel').onclick=closeModal;
   $('#fSave').onclick=()=>{
-    const v={name:$('#fName').value.trim(),work:$('#fWork').value.trim(),forWho:$('#fFor').value,forOther:$('#fOther').value.trim(),start:$('#fStart').value,end:$('#fEnd').value,salary:Number($('#fSal').value)||0};
+    const v={name:$('#fName').value.trim(),work:$('#fWork').value.trim(),forWho:$('#fFor').value,forOther:$('#fOther').value.trim(),start:$('#fStart').value,end:$('#fEnd').value,dpw:Number($('#fDpw').value)||7,salary:Number($('#fSal').value)||0};
     if(!v.name)return toast('Name is required');
     if(!v.start)return toast('Start date is required');
     if(v.end&&v.end<v.start)return toast('End date is before start date');
@@ -310,8 +347,8 @@ function editStaff(id){
 }
 function delStaff(id){
   const st=S.staff.find(x=>x.id===id);
-  const n=Object.values(S.att).filter(d=>d[id]&&d[id].in).length;
-  if(!confirm(`Delete ${st.name}?${n?`\n\nThis also deletes ${n} attendance record(s). Tip: to keep history, edit and set an End date instead.`:''}`))return;
+  const n=Object.keys(S.att).filter(d=>sessions(d,id).length).length;
+  if(!confirm(`Delete ${st.name}?${n?`\n\nThis also deletes ${n} day(s) of attendance. Tip: to keep history, edit and set an End date instead.`:''}`))return;
   S.staff=S.staff.filter(x=>x.id!==id);S.deleted[id]=Date.now();
   for(const d of Object.keys(S.att)){delete S.att[d][id];if(!Object.keys(S.att[d]).length)delete S.att[d];}
   save();toast('Deleted');render();
@@ -347,20 +384,23 @@ function vReports(){
 const csvCell=v=>{v=v==null?'':String(v);return /[",\n]/.test(v)?'"'+v.replace(/"/g,'""')+'"':v;};
 const toCSV=rows=>'﻿'+rows.map(r=>r.map(csvCell).join(',')).join('\r\n');
 function attCSV(ym){
-  const rows=[['Date','Day','Sr No.','Name of Staff','Nature of work','For who','In','Out','Hours','Status']];
+  const rows=[['Date','Day','Sr No.','Name of Staff','Nature of work','For who','Entry','In','Out','Hours','Day total hours','Status']];
   for(const ds of monthDays(ym))for(const st of repStaff(ym)){
-    const s=status(st,ds);if(s==='-')continue;const r=rec(ds,st.id)||{};
-    rows.push([ds,DOW[pd(ds).getDay()],st.sr,st.name,st.work,forLabel(st),fmt12(r.in),fmt12(r.out),fmtHrs(mins(r.in,r.out)),s]);
+    const s=status(st,ds);if(s==='-')continue;
+    const base=[ds,DOW[pd(ds).getDay()],st.sr,st.name,st.work,forLabel(st)];
+    const ss=sessions(ds,st.id);
+    if(!ss.length){rows.push([...base,'','','','','',s]);continue;}
+    ss.forEach((x,i)=>rows.push([...base,i+1,fmt12(x.in),fmt12(x.out),fmtHrs(mins(x.in,x.out)),i===0?fmtHrs(dayMins(ds,st.id)):'',s]));
   }
   return toCSV(rows);
 }
 function sumCSV(ym){
-  const rows=[['Month','Sr No.','Name of Staff','Nature of work','For who','Present','Absent','Hours','Salary/month','Pro-rata (est.)']];
-  for(const st of repStaff(ym)){const m=monthStats(st,ym);rows.push([monthName(ym),st.sr,st.name,st.work,forLabel(st),m.P,m.A,fmtHrs(m.M)||0,st.salary||'',Math.round(m.pay)||'']);}
+  const rows=[['Month','Sr No.','Name of Staff','Nature of work','For who','Days/week','Present days','Expected days','Hours','Salary/month','Payable (est.)']];
+  for(const st of repStaff(ym)){const m=monthStats(st,ym);rows.push([monthName(ym),st.sr,st.name,st.work,forLabel(st),m.dpw,m.P,r1(m.exp),fmtHrs(m.M)||0,st.salary||'',Math.round(m.pay)||'']);}
   return toCSV(rows);
 }
 function staffCSV(){
-  return toCSV([['Sr No.','Name of Staff','Nature of work','For who','Start Date','End Date','Salary/month'],...sorted().map(st=>[st.sr,st.name,st.work,forLabel(st),st.start,st.end,st.salary||''])]);
+  return toCSV([['Sr No.','Name of Staff','Nature of work','For who','Start Date','End Date','Days/week','Salary/month'],...sorted().map(st=>[st.sr,st.name,st.work,forLabel(st),st.start,st.end,dpwOf(st),st.salary||''])]);
 }
 function download(text,name,type){
   const b=new Blob([text],{type:type||'text/csv;charset=utf-8'});const a=document.createElement('a');
@@ -368,7 +408,7 @@ function download(text,name,type){
   setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove();},1500);toast('Downloaded '+name);
 }
 function summaryText(ym){
-  return `Netto Home Attendance — ${monthName(ym)}\n\n`+repStaff(ym).map(st=>{const m=monthStats(st,ym);return `${st.sr}. ${st.name} (${forLabel(st)}): P ${m.P}, A ${m.A}, ${fmtHrs(m.M)||0} hrs`;}).join('\n');
+  return `Netto Home Attendance — ${monthName(ym)}\n\n`+repStaff(ym).map(st=>{const m=monthStats(st,ym);return `${st.sr}. ${st.name} (${forLabel(st)}): present ${m.P} of ${r1(m.exp)} expected days (${m.dpw}/week), ${fmtHrs(m.M)||0} hrs${st.salary?', payable '+money(m.pay):''}`;}).join('\n');
 }
 async function shareMail(ym){
   const name=`Netto_Attendance_${ym}.csv`,text=summaryText(ym);
@@ -388,25 +428,25 @@ function printIO(ym){
   const days=monthDays(ym);let html=repHead('In / Out Time Report',ym);
   for(let i=0;i<list.length;i+=5){
     const grp=list.slice(i,i+5);
-    html+=`<div class="blk"><table><thead><tr><th rowspan="2" style="width:32px">Date</th><th rowspan="2" style="width:34px">Day</th>${grp.map(st=>`<th colspan="3">${st.sr}. ${esc(st.name)}<br><span style="font-weight:400">${esc(st.work||'')} · ${esc(forLabel(st))}</span></th>`).join('')}</tr>
-    <tr>${grp.map(()=>'<th>In</th><th>Out</th><th>Hrs</th>').join('')}</tr></thead><tbody>`;
+    html+=`<div class="blk"><table><thead><tr><th rowspan="2" style="width:32px">Date</th><th rowspan="2" style="width:34px">Day</th>${grp.map(st=>`<th colspan="2">${st.sr}. ${esc(st.name)}<br><span style="font-weight:400">${esc(st.work||'')} · ${esc(forLabel(st))}</span></th>`).join('')}</tr>
+    <tr>${grp.map(()=>'<th>In – Out</th><th style="width:30px">Hrs</th>').join('')}</tr></thead><tbody>`;
     for(const ds of days){const d=pd(ds);
       html+=`<tr class="${d.getDay()===0?'we':''}"><td>${d.getDate()}</td><td>${DOW[d.getDay()]}</td>`+grp.map(st=>{const s=status(st,ds);
-        if(s==='-')return '<td class="x" colspan="3">–</td>';if(s==='A')return '<td class="A" colspan="3">Absent</td>';
-        const r=rec(ds,st.id);return `<td>${fmt12(r.in)}</td><td>${fmt12(r.out)||'—'}</td><td>${fmtHrs(mins(r.in,r.out))}</td>`;}).join('')+'</tr>';}
-    html+=`<tr>${'<th colspan="2" class="l">Total</th>'}${grp.map(st=>{const m=monthStats(st,ym);return `<th colspan="3">P ${m.P} · A ${m.A} · ${fmtHrs(m.M)||0} hrs</th>`;}).join('')}</tr></tbody></table></div>`;
+        if(s==='-')return '<td class="x" colspan="2">–</td>';if(s==='A')return '<td class="A" colspan="2">Absent</td>';
+        return `<td>${sessText(ds,st.id,'<br>')}</td><td>${fmtHrs(dayMins(ds,st.id))}</td>`;}).join('')+'</tr>';}
+    html+=`<tr><th colspan="2" class="l">Total</th>${grp.map(st=>{const m=monthStats(st,ym);return `<th colspan="2">P ${m.P} of ${r1(m.exp)} exp · ${fmtHrs(m.M)||0} hrs</th>`;}).join('')}</tr></tbody></table></div>`;
   }
-  doPrint(html+`<div class="foot">P = Present (in time recorded), A = Absent, – = not employed / future date. Sundays shaded.</div>`);
+  doPrint(html+`<div class="foot">P = Present (at least one entry), exp = expected days from days/week, – = not employed / future date. Sundays shaded.</div>`);
 }
 function printAP(ym){
   const list=repStaff(ym);if(!list.length)return toast('No personnel for this month');
   const days=monthDays(ym);
-  let html=repHead('Absent / Present (A/P) Report',ym)+`<table><thead><tr><th>Sr</th><th class="l">Name</th><th class="l">Work / For</th>${days.map(ds=>{const d=pd(ds);return `<th style="padding:2px 1px">${d.getDate()}<br><span style="font-weight:400">${DOW[d.getDay()][0]}</span></th>`;}).join('')}<th>P</th><th>A</th><th>Hrs</th></tr></thead><tbody>`;
+  let html=repHead('Absent / Present (A/P) Report',ym)+`<table><thead><tr><th>Sr</th><th class="l">Name</th><th class="l">Work / For</th><th>Days/<br>wk</th>${days.map(ds=>{const d=pd(ds);return `<th style="padding:2px 1px">${d.getDate()}<br><span style="font-weight:400">${DOW[d.getDay()][0]}</span></th>`;}).join('')}<th>P</th><th>A</th><th>Exp</th><th>Hrs</th><th>Salary</th><th>Payable</th></tr></thead><tbody>`;
   for(const st of list){const m=monthStats(st,ym);
-    html+=`<tr><td>${st.sr}</td><td class="l">${esc(st.name)}</td><td class="l">${esc(st.work||'')}${st.work?' / ':''}${esc(forLabel(st))}</td>`+
+    html+=`<tr><td>${st.sr}</td><td class="l">${esc(st.name)}</td><td class="l">${esc(st.work||'')}${st.work?' / ':''}${esc(forLabel(st))}</td><td>${m.dpw}</td>`+
     days.map(ds=>{const s=status(st,ds);return `<td class="${s==='-'?'x':s}" style="padding:2px 1px">${s}</td>`;}).join('')+
-    `<td><b>${m.P}</b></td><td><b>${m.A}</b></td><td>${fmtHrs(m.M)||0}</td></tr>`;}
-  doPrint(html+`</tbody></table><div class="foot">P = Present, A = Absent, – = not employed / future date.</div>`);
+    `<td><b>${m.P}</b></td><td><b>${m.A}</b></td><td>${r1(m.exp)}</td><td>${fmtHrs(m.M)||0}</td><td>${money(st.salary)}</td><td><b>${money(m.pay)}</b></td></tr>`;}
+  doPrint(html+`</tbody></table><div class="foot">P = Present, A = not present (includes weekly offs), – = not employed / future date. Exp = expected working days (days employed × days/week ÷ 7). Payable = salary × present days (up to Exp) ÷ planned days in the full month.</div>`);
 }
 
 /* ---------- settings, backup, sync ---------- */
@@ -432,7 +472,7 @@ function vSettings(){
   <div class="card"><div class="btns" style="margin-top:0"><button class="btn" id="bExp">Download backup (.json)</button><button class="btn" id="bImp">Restore backup</button></div>
   <input type="file" id="bFile" accept=".json,application/json" style="display:none">
   <div class="hint">Data is stored on this phone. Download a backup regularly if you don't use Google Sheet sync.</div></div>
-  <div class="sec">About</div><div class="card sub">Netto Home Attendance v1.2 · Edits allowed for the last ${EDIT_DAYS} days · ${S.staff.length} personnel · ${Object.keys(S.att).filter(d=>Object.values(S.att[d]).some(r=>r.in)).length} days with records</div>`;
+  <div class="sec">About</div><div class="card sub">Netto Home Attendance v1.3 · Edits allowed for the last ${EDIT_DAYS} days · ${S.staff.length} personnel · ${Object.keys(S.att).filter(d=>Object.values(S.att[d]).some(r=>sessOf(r).length)).length} days with records</div>`;
   $('#sSaveE').onclick=()=>{s.email=$('#sEmail').value.trim()||OWNER_EMAIL;save();toast('Saved');};
   $('#sSaveU').onclick=()=>{s.syncUrl=$('#sUrl').value.trim();s.syncKey=$('#sKey').value.trim();localStorage.setItem(KEY,JSON.stringify(S));toast('Saved');render();syncNow(true);};
   $('#sPin').onclick=()=>showLock('change');$('#sLock').onclick=()=>showLock('unlock');
