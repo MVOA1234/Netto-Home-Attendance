@@ -359,12 +359,12 @@ function vReports(){
   const fors=['All',...new Set(sorted().map(forLabel))];
   $('#app').innerHTML=`<div class="card"><div class="grid2"><label class="f">Month<input type="month" id="rMonth" value="${repMonth}"></label>
   <label class="f">For who<select id="rFor">${fors.map(f=>`<option ${f===repFor?'selected':''}>${esc(f)}</option>`).join('')}</select></label></div></div>
-  <div class="sec">Print / save as PDF</div>
+  <div class="sec">PDF reports</div>
   <div class="card"><b>In / Out time report</b><div class="sub">Day-wise in and out times and hours for each person.</div>
-  <div class="btns"><button class="btn pri" id="pIO">Print In/Out report</button></div></div>
+  <div class="btns"><button class="btn pri" id="pIO">In/Out report (PDF)</button></div></div>
   <div class="card"><b>Absent / Present (A/P) report</b><div class="sub">Month grid of P and A per person with totals.</div>
-  <div class="btns"><button class="btn pri" id="pAP">Print A/P report</button></div></div>
-  <div class="hint" style="margin:-2px 4px 0">In the print screen, choose <b>Save as PDF</b> as the printer.</div>
+  <div class="btns"><button class="btn pri" id="pAP">A/P report (PDF)</button></div></div>
+  <div class="hint" style="margin:-2px 4px 0">The PDF opens in the share menu — choose <b>Print</b>, <b>Save to Files</b>, WhatsApp or Mail. On a computer it downloads.</div>
   <div class="sec">Export CSV</div>
   <div class="card"><div class="btns" style="margin-top:0">
   <button class="btn" id="cAtt">Attendance (month)</button><button class="btn" id="cSum">Monthly summary</button><button class="btn" id="cStaff">Personnel list</button></div>
@@ -372,8 +372,9 @@ function vReports(){
   <div class="hint">Share attaches the attendance CSV (pick Gmail on your phone). Where file sharing isn't supported, the CSV downloads and Gmail opens with the monthly summary.</div></div>`;
   $('#rMonth').onchange=e=>{if(e.target.value){repMonth=e.target.value;}};
   $('#rFor').onchange=e=>{repFor=e.target.value;};
-  $('#pIO').onclick=()=>printIO(repMonth);
-  $('#pAP').onclick=()=>printAP(repMonth);
+  loadPdfLib().catch(()=>{});
+  $('#pIO').onclick=()=>makeReport('io',repMonth);
+  $('#pAP').onclick=()=>makeReport('ap',repMonth);
   $('#cAtt').onclick=()=>download(attCSV(repMonth),`Netto_Attendance_${repMonth}.csv`);
   $('#cSum').onclick=()=>download(sumCSV(repMonth),`Netto_Summary_${repMonth}.csv`);
   $('#cStaff').onclick=()=>download(staffCSV(),`Netto_Personnel_${today()}.csv`);
@@ -420,33 +421,83 @@ async function shareMail(ym){
   location.href=`mailto:${encodeURIComponent(S.settings.email||OWNER_EMAIL)}?subject=${encodeURIComponent('Netto Home Attendance — '+monthName(ym))}&body=${encodeURIComponent(text+'\n\n(CSV file downloaded on the device — attach it to this mail.)')}`;
 }
 
-/* ---------- print reports ---------- */
-function repHead(title,ym){return `<h2>Netto Home Attendance — ${title}</h2><div class="meta">${monthName(ym)}${repFor!=='All'?' · For: '+esc(repFor):''} · Printed ${fmtDate(today())} ${fmt12(nowHM())}</div>`;}
-function doPrint(html){$('#print').innerHTML=html;setTimeout(()=>window.print(),60);}
-function printIO(ym){
-  const list=repStaff(ym);if(!list.length)return toast('No personnel for this month');
-  const days=monthDays(ym);let html=repHead('In / Out Time Report',ym);
-  for(let i=0;i<list.length;i+=5){
-    const grp=list.slice(i,i+5);
-    html+=`<div class="blk"><table><thead><tr><th rowspan="2" style="width:32px">Date</th><th rowspan="2" style="width:34px">Day</th>${grp.map(st=>`<th colspan="2">${st.sr}. ${esc(st.name)}<br><span style="font-weight:400">${esc(st.work||'')} · ${esc(forLabel(st))}</span></th>`).join('')}</tr>
-    <tr>${grp.map(()=>'<th>In – Out</th><th style="width:30px">Hrs</th>').join('')}</tr></thead><tbody>`;
-    for(const ds of days){const d=pd(ds);
-      html+=`<tr class="${d.getDay()===0?'we':''}"><td>${d.getDate()}</td><td>${DOW[d.getDay()]}</td>`+grp.map(st=>{const s=status(st,ds);
-        if(s==='-')return '<td class="x" colspan="2">–</td>';if(s==='A')return '<td class="A" colspan="2">Absent</td>';
-        return `<td>${sessText(ds,st.id,'<br>')}</td><td>${fmtHrs(dayMins(ds,st.id))}</td>`;}).join('')+'</tr>';}
-    html+=`<tr><th colspan="2" class="l">Total</th>${grp.map(st=>{const m=monthStats(st,ym);return `<th colspan="2">P ${m.P} of ${r1(m.exp)} exp · ${fmtHrs(m.M)||0} hrs</th>`;}).join('')}</tr></tbody></table></div>`;
-  }
-  doPrint(html+`<div class="foot">P = Present (at least one entry), exp = expected days from days/week, – = not employed / future date. Sundays shaded.</div>`);
+/* ---------- PDF reports ----------
+   iPhone home-screen apps can't use window.print(), so reports are built as real PDF files
+   and handed to the share sheet (Print, Save to Files, WhatsApp, Mail…) or downloaded. */
+const PDF_LIBS=['https://cdn.jsdelivr.net/npm/jspdf@2.5.2/dist/jspdf.umd.min.js','https://cdn.jsdelivr.net/npm/jspdf-autotable@3.8.4/dist/jspdf.plugin.autotable.min.js'];
+let pdfLibP=null;
+function loadPdfLib(){
+  if(window.jspdf&&window.jspdf.jsPDF&&window.jspdf.jsPDF.API.autoTable)return Promise.resolve();
+  if(pdfLibP)return pdfLibP;
+  const add=src=>new Promise((ok,bad)=>{const s=document.createElement('script');s.src=src;s.onload=ok;s.onerror=()=>bad(new Error('load '+src));document.head.appendChild(s);});
+  pdfLibP=add(PDF_LIBS[0]).then(()=>add(PDF_LIBS[1])).catch(e=>{pdfLibP=null;throw e;});
+  return pdfLibP;
 }
-function printAP(ym){
-  const list=repStaff(ym);if(!list.length)return toast('No personnel for this month');
-  const days=monthDays(ym);
-  let html=repHead('Absent / Present (A/P) Report',ym)+`<table><thead><tr><th>Sr</th><th class="l">Name</th><th class="l">Work / For</th><th>Days/<br>wk</th>${days.map(ds=>{const d=pd(ds);return `<th style="padding:2px 1px">${d.getDate()}<br><span style="font-weight:400">${DOW[d.getDay()][0]}</span></th>`;}).join('')}<th>P</th><th>A</th><th>Exp</th><th>Hrs</th><th>Salary</th><th>Payable</th></tr></thead><tbody>`;
-  for(const st of list){const m=monthStats(st,ym);
-    html+=`<tr><td>${st.sr}</td><td class="l">${esc(st.name)}</td><td class="l">${esc(st.work||'')}${st.work?' / ':''}${esc(forLabel(st))}</td><td>${m.dpw}</td>`+
-    days.map(ds=>{const s=status(st,ds);return `<td class="${s==='-'?'x':s}" style="padding:2px 1px">${s}</td>`;}).join('')+
-    `<td><b>${m.P}</b></td><td><b>${m.A}</b></td><td>${r1(m.exp)}</td><td>${fmtHrs(m.M)||0}</td><td>${money(st.salary)}</td><td><b>${money(m.pay)}</b></td></tr>`;}
-  doPrint(html+`</tbody></table><div class="foot">P = Present, A = not present (includes weekly offs), – = not employed / future date. Exp = expected working days (days employed × days/week ÷ 7). Payable = salary × present days (up to Exp) ÷ planned days in the full month.</div>`);
+const pdfReady=()=>!!(window.jspdf&&window.jspdf.jsPDF&&window.jspdf.jsPDF.API.autoTable);
+const rs=n=>n?'Rs. '+Math.round(n).toLocaleString('en-IN'):'';
+const plain=s=>String(s==null?'':s).replace(/[–—]/g,'-').replace(/₹/g,'Rs. ').replace(/[^\x20-\x7E\n]/g,'');
+const sessPlain=(ds,id)=>sessions(ds,id).map(s=>fmt12(s.in)+' - '+(s.out?fmt12(s.out):'...')).join('\n');
+function newDoc(title,ym){
+  const doc=new window.jspdf.jsPDF({orientation:'landscape',unit:'mm',format:'a4'});
+  doc.setFont('helvetica','bold');doc.setFontSize(13);doc.text(plain('Netto Home Attendance - '+title),10,11);
+  doc.setFont('helvetica','normal');doc.setFontSize(8.5);doc.setTextColor(90);
+  doc.text(plain(monthName(ym)+(repFor!=='All'?' | For: '+repFor:'')+' | Created '+fmtDate(today())+' '+fmt12(nowHM())),10,16);
+  doc.setTextColor(0);return doc;
+}
+function pageNums(doc){const n=doc.getNumberOfPages();for(let i=1;i<=n;i++){doc.setPage(i);doc.setFontSize(7);doc.setTextColor(120);doc.text('Page '+i+' of '+n,287,205,{align:'right'});}doc.setTextColor(0);}
+const HEAD={fillColor:[230,243,239],textColor:[15,92,77],fontStyle:'bold',halign:'center',valign:'middle',lineColor:[150,150,150],lineWidth:.1};
+async function deliverPDF(doc,name){
+  const blob=doc.output('blob');
+  try{const f=new File([blob],name,{type:'application/pdf'});
+    if(navigator.canShare&&navigator.canShare({files:[f]})){await navigator.share({files:[f],title:name});return;}
+  }catch(e){if(e&&e.name==='AbortError')return;}
+  const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=name;document.body.appendChild(a);a.click();
+  setTimeout(()=>{URL.revokeObjectURL(url);a.remove();},5000);toast('PDF saved: '+name);
+}
+function makeReport(kind,ym){
+  const list=repStaff(ym);if(!list.length){toast('No personnel for this month');return;}
+  if(!pdfReady()){toast('Preparing PDF tools… tap again in a moment');loadPdfLib().then(()=>toast('Ready — tap the report button again')).catch(()=>toast('Could not load PDF tools — check internet once and retry'));return;}
+  const doc=kind==='io'?buildIO(list,ym):buildAP(list,ym);
+  pageNums(doc);
+  deliverPDF(doc,`Netto_${kind==='io'?'InOut':'AP'}_Report_${ym}.pdf`);
+}
+function buildIO(list,ym){
+  const doc=newDoc('In / Out Time Report',ym),days=monthDays(ym);let y=23;
+  doc.setFontSize(7);doc.setTextColor(90);doc.text('P = present (at least one entry). exp = expected working days from days/week. - = not employed / future date. Sundays shaded.',10,20);doc.setTextColor(0);
+  for(let g=0;g<list.length;g+=5){
+    const grp=list.slice(g,g+5);
+    const head=[[{content:'Date',rowSpan:2},{content:'Day',rowSpan:2},...grp.map(st=>({content:plain(st.sr+'. '+st.name+'\n'+(st.work||'')+(st.work?' | ':'')+forLabel(st)),colSpan:2}))],
+                grp.flatMap(()=>['In - Out','Hrs'])];
+    const body=days.map(ds=>{const d=pd(ds);return [String(d.getDate()),DOW[d.getDay()],...grp.flatMap(st=>{const s=status(st,ds);
+      if(s==='-')return[{content:'-',colSpan:2,styles:{textColor:[170,170,170]}}];
+      if(s==='A')return[{content:'Absent',colSpan:2,styles:{fillColor:[251,234,234],textColor:[160,43,31],fontStyle:'bold'}}];
+      return[sessPlain(ds,st.id),fmtHrs(dayMins(ds,st.id))];})];});
+    body.push([{content:'Total',colSpan:2,styles:{fontStyle:'bold',halign:'left'}},...grp.map(st=>{const m=monthStats(st,ym);return{content:`P ${m.P} of ${r1(m.exp)} exp | ${fmtHrs(m.M)||0} hrs`,colSpan:2,styles:{fontStyle:'bold'}};})]);
+    doc.autoTable({startY:y,head,body,theme:'grid',margin:{left:10,right:10,top:12,bottom:9},
+      styles:{fontSize:6.8,cellPadding:.6,halign:'center',valign:'middle',lineColor:[150,150,150],lineWidth:.1},headStyles:HEAD,
+      columnStyles:{0:{cellWidth:9},1:{cellWidth:10}},
+      didParseCell:h=>{if(h.section==='body'&&h.row.index<days.length&&pd(days[h.row.index]).getDay()===0&&!h.cell.styles.fillColor)h.cell.styles.fillColor=[245,245,245];}});
+    y=doc.lastAutoTable.finalY+8;if(g+5<list.length){doc.addPage();y=14;}
+  }
+  return doc;
+}
+function buildAP(list,ym){
+  const doc=newDoc('Absent / Present (A/P) Report',ym),days=monthDays(ym);
+  const head=[['Sr','Name','Work / For','D/wk',...days.map(ds=>{const d=pd(ds);return d.getDate()+'\n'+DOW[d.getDay()][0];}),'P','A','Exp','Hrs','Salary','Payable']];
+  const body=list.map(st=>{const m=monthStats(st,ym);return [st.sr,plain(st.name),plain((st.work||'')+(st.work?' / ':'')+forLabel(st)),m.dpw,
+    ...days.map(ds=>status(st,ds)),m.P,m.A,r1(m.exp),fmtHrs(m.M)||0,rs(st.salary),rs(m.pay)];});
+  const n=days.length,first=4,cs={0:{cellWidth:6},1:{cellWidth:22,halign:'left'},2:{cellWidth:24,halign:'left'},3:{cellWidth:7}};
+  for(let i=0;i<n;i++)cs[first+i]={cellWidth:5.2};
+  doc.autoTable({startY:20,head,body,theme:'grid',margin:{left:6,right:6,top:12,bottom:12},
+    styles:{fontSize:6.5,cellPadding:.8,halign:'center',valign:'middle',lineColor:[150,150,150],lineWidth:.1},headStyles:Object.assign({},HEAD,{fontSize:6}),
+    columnStyles:cs,
+    didParseCell:h=>{if(h.section!=='body')return;const c=h.column.index;if(c<first||c>=first+n)return;
+      const v=h.cell.raw;if(v==='A'){h.cell.styles.fillColor=[251,234,234];h.cell.styles.textColor=[160,43,31];h.cell.styles.fontStyle='bold';}
+      else if(v==='P'){h.cell.styles.textColor=[15,92,77];h.cell.styles.fontStyle='bold';}else h.cell.styles.textColor=[170,170,170];}});
+  let y=doc.lastAutoTable.finalY+6;if(y>195){doc.addPage();y=14;}
+  doc.setFontSize(7);doc.setTextColor(90);
+  doc.text(doc.splitTextToSize('P = present, A = not present (includes weekly offs), - = not employed / future date. Exp = expected working days (days employed x days/week / 7). Payable = salary x present days (up to Exp) / planned days in the full month.',280),8,y);
+  return doc;
 }
 
 /* ---------- settings, backup, sync ---------- */
@@ -472,7 +523,7 @@ function vSettings(){
   <div class="card"><div class="btns" style="margin-top:0"><button class="btn" id="bExp">Download backup (.json)</button><button class="btn" id="bImp">Restore backup</button></div>
   <input type="file" id="bFile" accept=".json,application/json" style="display:none">
   <div class="hint">Data is stored on this phone. Download a backup regularly if you don't use Google Sheet sync.</div></div>
-  <div class="sec">About</div><div class="card sub">Netto Home Attendance v1.3 · Edits allowed for the last ${EDIT_DAYS} days · ${S.staff.length} personnel · ${Object.keys(S.att).filter(d=>Object.values(S.att[d]).some(r=>sessOf(r).length)).length} days with records</div>`;
+  <div class="sec">About</div><div class="card sub">Netto Home Attendance v1.4 · Edits allowed for the last ${EDIT_DAYS} days · ${S.staff.length} personnel · ${Object.keys(S.att).filter(d=>Object.values(S.att[d]).some(r=>sessOf(r).length)).length} days with records</div>`;
   $('#sSaveE').onclick=()=>{s.email=$('#sEmail').value.trim()||OWNER_EMAIL;save();toast('Saved');};
   $('#sSaveU').onclick=()=>{s.syncUrl=$('#sUrl').value.trim();s.syncKey=$('#sKey').value.trim();localStorage.setItem(KEY,JSON.stringify(S));toast('Saved');render();syncNow(true);};
   $('#sPin').onclick=()=>showLock('change');$('#sLock').onclick=()=>showLock('unlock');
