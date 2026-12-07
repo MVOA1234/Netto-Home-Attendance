@@ -1,4 +1,4 @@
-const CACHE='netto-att-v5';
+const CACHE='netto-att-v6';
 const FILES=['./','./index.html','./manifest.json','./icon-192.png','./icon-512.png'];
 const CDN='https://cdn.jsdelivr.net/npm/jspdf';
 self.addEventListener('install',e=>{e.waitUntil(caches.open(CACHE).then(c=>c.addAll(FILES)));self.skipWaiting();});

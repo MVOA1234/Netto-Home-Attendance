@@ -231,10 +231,10 @@ function vToday(){
     h+=inNow.length?inNow.map(st=>{const ss=sessions(ds,st.id),o=ss[lastOpen(ss)];return `<div class="card now"><div class="row"><div><b>${esc(st.name)}</b>
       <div class="sub">${esc(st.work||'')}${st.work?' · ':''}${esc(forLabel(st))}</div>
       <div class="sub">In since ${fmt12(o.in)} · ${fmtDur(mins(o.in,nowHM()))}${ss.length>1?' · entry '+(lastOpen(ss)+1)+' of '+ss.length:''}</div></div>
-      <button class="btn out sm" data-act="outnow" data-id="${st.id}">Check out</button></div></div>`;}).join('')
+      <button class="btn out sm" data-act="out" data-id="${st.id}">Enter Out time</button></div></div>`;}).join('')
       :`<div class="card empty" style="padding:14px">Nobody is checked in right now.</div>`;
   }
-  h+=`<div class="sec">Mark attendance</div>`;
+  h+=`<div class="row" style="margin:16px 4px 8px"><span class="sec" style="margin:0">Mark attendance</span>${S.staff.length?'<button class="btn pri sm" id="addAny">+ Add entry (pick date)</button>':''}</div>`;
   if(!S.staff.length)h+=`<div class="card empty">No personnel yet.<br><br><button class="btn pri" onclick="go('staff');setTimeout(()=>editStaff(),50)">Add personnel</button></div>`;
   else if(!list.length)h+=`<div class="card empty">No personnel employed on this date.</div>`;
   for(const st of list){
@@ -244,20 +244,18 @@ function vToday(){
       <input type="time" data-id="${st.id}" data-i="${i}" data-f="in" value="${x.in}" ${ed?'':'disabled'} aria-label="Entry ${i+1} in time">
       <input type="time" data-id="${st.id}" data-i="${i}" data-f="out" value="${x.out}" ${ed?'':'disabled'} aria-label="Entry ${i+1} out time">
       ${ed?`<button class="xbtn" data-act="del" data-id="${st.id}" data-i="${i}" aria-label="Delete entry ${i+1}">✕</button>`:'<span></span>'}</div>`).join('');
-    if(ed)rows+=`<div class="srow add"><span class="sn">+</span>
-      <input type="time" data-id="${st.id}" data-i="new" data-f="in" aria-label="New entry in time"><input type="time" disabled aria-label="New entry out time"><span></span></div>`;
     const done=ss.filter(x=>x.out).reduce((m,x)=>m+mins(x.in,x.out),0);
     h+=`<div class="card"><div class="row"><div><b>${st.sr}. ${esc(st.name)}</b>
       <div class="sub">${esc(st.work||'')}${st.work?' · ':''}For: ${esc(forLabel(st))}</div></div>
       <span class="pill ${s}">${lbl}</span></div>
-      ${ss.length||ed?`<div class="srow shead"><span></span><span>In time</span><span>Out time</span><span></span></div>${rows}`:''}
+      ${ss.length?`<div class="srow shead"><span></span><span>In time</span><span>Out time</span><span></span></div>${rows}`:''}
       ${done?`<div class="sub" style="margin-top:6px">Worked ${fmtDur(done)}${ss.length>1?' in '+ss.length+' entries':''}</div>`:''}
       <div class="btns">
-      ${isT&&!open?`<button class="btn pri" data-act="innow" data-id="${st.id}">${ss.length?'Check in again':'Check in now'}</button>`:''}
-      ${isT&&open?`<button class="btn out" data-act="outnow" data-id="${st.id}">Check out now</button>`:''}
+      ${ed&&open?`<button class="btn out" data-act="out" data-id="${st.id}">Enter Out time</button>`:''}
+      ${ed?`<button class="btn ${open?'':'pri'}" data-act="add" data-id="${st.id}">+ Add entry</button>`:''}
       </div></div>`;
   }
-  if(ed&&list.length)h+=`<div class="hint" style="margin:0 4px">Each check-in/out is a separate entry. Type a time in the <b>+</b> row to add an entry for any of the last ${EDIT_DAYS} days; ✕ deletes an entry.</div>`;
+  if(ed&&list.length)h+=`<div class="hint" style="margin:0 4px">All times are typed in by hand. Use <b>+ Add entry</b> to record In (and Out) times — pick an earlier date for a forgotten entry (last ${EDIT_DAYS} days). Tap a time to correct it; ✕ deletes an entry.</div>`;
   if(!ed)h+=`<div class="lock">This date is older than ${EDIT_DAYS} days and is locked.</div>`;
   $('#app').innerHTML=h;
   $('#dPick').onchange=e=>{const v=e.target.value;if(!v)return;if(v>today()){toast('Future dates are not allowed');}else if(v<minEdit()){toast('Only the last '+EDIT_DAYS+' days can be entered — see Month view for older records');}else curDate=v;render();};
@@ -265,21 +263,60 @@ function vToday(){
   $('#dNext').onclick=()=>{curDate=addDays(curDate,1);render();};
   const dt=$('#dToday');if(dt)dt.onclick=()=>{curDate=today();render();};
   const copy=id=>sessions(ds,id).map(x=>({in:x.in,out:x.out}));
+  const aa=$('#addAny');if(aa)aa.onclick=()=>entryForm({date:ds});
   document.querySelectorAll('input[data-f]').forEach(inp=>inp.onchange=()=>{
     const id=inp.dataset.id,f=inp.dataset.f,v=inp.value,list=copy(id);
-    if(inp.dataset.i==='new'){if(!v)return;list.push({in:v,out:''});}
-    else{const i=+inp.dataset.i;
+    {const i=+inp.dataset.i;
       if(f==='in'&&!v){if(!confirm('Delete this entry?')){render();return;}list.splice(i,1);}
       else list[i][f]=v;}
     setSessions(ds,id,list);render();
   });
   document.querySelectorAll('[data-act]').forEach(b=>b.onclick=()=>{
-    const id=b.dataset.id,a=b.dataset.act,st=S.staff.find(x=>x.id===id),list=copy(id),t=nowHM();
-    if(a==='innow'){list.push({in:t,out:''});if(setSessions(ds,id,list))toast(st.name+' checked in at '+fmt12(t));}
-    if(a==='outnow'&&lastOpen(list)>-1){list[lastOpen(list)].out=t;if(setSessions(ds,id,list))toast(st.name+' checked out at '+fmt12(t));}
+    const id=b.dataset.id,a=b.dataset.act,st=S.staff.find(x=>x.id===id),list=copy(id);
+    if(a==='add')return entryForm({id,date:ds});
+    if(a==='out')return outForm(ds,id);
     if(a==='del'){const i=+b.dataset.i,x=list[i];if(confirm(`Delete entry ${i+1} (${fmt12(x.in)} – ${x.out?fmt12(x.out):'…'}) for ${st.name}?`)){list.splice(i,1);setSessions(ds,id,list);}}
     render();
   });
+}
+
+/* Manual entry forms: times are always typed in, never taken from the phone clock */
+function entryForm(o){
+  const ppl=sorted(),date=o.date||today();
+  openModal(`<h2>Add attendance entry</h2>
+  <div class="fg"><label class="f">Person *<select id="eWho">${ppl.map(st=>`<option value="${st.id}" ${st.id===o.id?'selected':''}>${st.sr}. ${esc(st.name)}</option>`).join('')}</select></label></div>
+  <div class="fg"><label class="f">Date *<input type="date" id="eDate" value="${date}" min="${minEdit()}" max="${today()}"></label></div>
+  <div class="grid2 fg"><label class="f">In time *<input type="time" id="eIn"></label><label class="f">Out time<input type="time" id="eOut"></label></div>
+  <div class="hint">Leave Out time empty if the person is still in — add it later with <b>Enter Out time</b>. Entries can be added for today and the previous ${EDIT_DAYS} days.</div>
+  <div class="btns" style="justify-content:flex-end"><button class="btn" id="eCancel">Cancel</button><button class="btn pri" id="eSave">Save</button></div>`);
+  $('#eCancel').onclick=closeModal;
+  $('#eSave').onclick=()=>{
+    const id=$('#eWho').value,d=$('#eDate').value,tin=$('#eIn').value,tout=$('#eOut').value,st=S.staff.find(x=>x.id===id);
+    if(!st)return toast('Select the person');
+    if(!d)return toast('Select the date');
+    if(d>today())return toast('Future dates are not allowed');
+    if(d<minEdit())return toast('Only the last '+EDIT_DAYS+' days can be entered');
+    if(!employed(st,d))return toast(st.name+' is not employed on that date');
+    if(!tin)return toast('Enter the In time');
+    const list=sessions(d,id).map(x=>({in:x.in,out:x.out}));
+    if(!tout&&list.some(x=>!x.out))return toast(st.name+' already has an entry without an Out time on that date');
+    list.push({in:tin,out:tout});
+    if(setSessions(d,id,list)){closeModal();curDate=d;toast('Saved: '+st.name+', '+fmtDate(d));render();}
+  };
+}
+function outForm(ds,id){
+  const st=S.staff.find(x=>x.id===id),list=sessions(ds,id).map(x=>({in:x.in,out:x.out})),i=lastOpen(list);
+  if(!st||i<0)return;
+  openModal(`<h2>Out time — ${esc(st.name)}</h2>
+  <div class="sub">${fmtDate(ds)} · In at ${fmt12(list[i].in)}</div>
+  <div class="fg" style="margin-top:12px"><label class="f">Out time *<input type="time" id="oOut"></label></div>
+  <div class="btns" style="justify-content:flex-end"><button class="btn" id="oCancel">Cancel</button><button class="btn out" id="oSave">Save</button></div>`);
+  $('#oCancel').onclick=closeModal;
+  $('#oSave').onclick=()=>{
+    const v=$('#oOut').value;if(!v)return toast('Enter the Out time');
+    list[i].out=v;
+    if(setSessions(ds,id,list)){closeModal();toast(st.name+': out at '+fmt12(v));render();}
+  };
 }
 
 function vMonth(){
@@ -523,7 +560,7 @@ function vSettings(){
   <div class="card"><div class="btns" style="margin-top:0"><button class="btn" id="bExp">Download backup (.json)</button><button class="btn" id="bImp">Restore backup</button></div>
   <input type="file" id="bFile" accept=".json,application/json" style="display:none">
   <div class="hint">Data is stored on this phone. Download a backup regularly if you don't use Google Sheet sync.</div></div>
-  <div class="sec">About</div><div class="card sub">Netto Home Attendance v1.4 · Edits allowed for the last ${EDIT_DAYS} days · ${S.staff.length} personnel · ${Object.keys(S.att).filter(d=>Object.values(S.att[d]).some(r=>sessOf(r).length)).length} days with records</div>`;
+  <div class="sec">About</div><div class="card sub">Netto Home Attendance v1.5 · Edits allowed for the last ${EDIT_DAYS} days · ${S.staff.length} personnel · ${Object.keys(S.att).filter(d=>Object.values(S.att[d]).some(r=>sessOf(r).length)).length} days with records</div>`;
   $('#sSaveE').onclick=()=>{s.email=$('#sEmail').value.trim()||OWNER_EMAIL;save();toast('Saved');};
   $('#sSaveU').onclick=()=>{s.syncUrl=$('#sUrl').value.trim();s.syncKey=$('#sKey').value.trim();localStorage.setItem(KEY,JSON.stringify(S));toast('Saved');render();syncNow(true);};
   $('#sPin').onclick=()=>showLock('change');$('#sLock').onclick=()=>showLock('unlock');
